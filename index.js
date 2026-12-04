@@ -1,5 +1,5 @@
 /**
- * Prompt Studio — inspect this conversation's effective system prompt and edit
+ * Prompt Panel — inspect this conversation's effective system prompt and edit
  * it section by section for this Session only.
  *
  * Two host-side extension points are used:
@@ -124,7 +124,7 @@ function describeSection(name) {
     [/^output:/u, '输出协议'],
     [/^harness:source/u, '实现来源：说明本次运行的是哪个安装的 DSH'],
     [/^(web|app):web-surface/u, 'Web 界面说明：当前图形界面的能力与限制'],
-    [/^prompt-studio/u, 'Prompt Studio 添加的段落'],
+    [/^prompt-studio/u, 'Prompt Panel 添加的段落'],
   ]
   for (const [pattern, label] of rules) {
     if (pattern.test(name)) return label
@@ -627,7 +627,7 @@ function formatSections(result) {
 }
 
 /**
- * Execute one Prompt Studio action.
+ * Execute one Prompt Panel action.
  * @param ctx - plugin context.
  * @param agent - calling agent.
  * @param args - `{ action, name?, text? }`.

@@ -1,5 +1,5 @@
 /**
- * Prompt Studio — the client half.
+ * Prompt Panel — the client half.
  *
  * Adds a right-sidebar pane that shows every system-prompt section in full,
  * with a note bar and an inline editor on each card. A card can be folded so a

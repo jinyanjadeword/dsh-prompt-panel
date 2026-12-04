@@ -1,5 +1,5 @@
 /**
- * Smoke test for the Prompt Studio host half: section listing, per-section
+ * Smoke test for the Prompt Panel host half: section listing, per-section
  * edit / comment / delete / restore, adding and deleting paragraphs, and the
  * `/prompt` command grammar. Runs with no DSH runtime: the fake context
  * reproduces the published `systemPrompt`, `tools`, `commands` and

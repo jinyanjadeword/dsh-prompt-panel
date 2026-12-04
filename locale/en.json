@@ -1,6 +1,6 @@
 {
     "meta":  {
-                 "title":  "Prompt Studio",
+                 "title":  "Prompt Panel",
                  "description":  "Read this conversation's system prompt section by section: full text, inline editing, notes, folding, and local presets.",
                  "detail":  "docs/DETAIL.md"
              }
