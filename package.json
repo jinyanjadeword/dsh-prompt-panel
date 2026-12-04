@@ -1,0 +1,54 @@
+{
+  "name": "dsh-prompt-studio",
+  "version": "0.9.0",
+  "description": "Read this conversation's system prompt section by section in a right-sidebar panel: full text, editable in place, note bars, folding, drag-and-drop groups, added paragraphs that switch off, local presets that keep the section structure, and a default preset per workspace or globally.",
+  "type": "module",
+  "license": "MIT",
+  "author": "jadew",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "system-prompt",
+    "prompt-editing",
+    "sidebar-panel"
+  ],
+  "engines": {
+    "dsh": ">=0.2.1"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jinyanjadeword/dsh-prompt-studio.git"
+  },
+  "homepage": "https://github.com/jinyanjadeword/dsh-prompt-studio#readme",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "slots",
+        "locale",
+        "sidebarRightTabs",
+        "remote",
+        "remote.commands"
+      ]
+    }
+  }
+}
