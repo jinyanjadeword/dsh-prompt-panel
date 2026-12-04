@@ -4,7 +4,7 @@
 
 ## 1. 先确认包名
 
-当前包名 `@jinyanjadeword/dsh-prompt-studio`（scoped）。发布时**必须**带 `--access public`，否则会被当成私有包而失败。
+当前包名 `dsh-prompt-panel`（无 scope）。发布命令 `npm publish`，`--access public` 可加可不加。
 
 | 文件 | 位置 |
 | --- | --- |
@@ -34,7 +34,7 @@ npm login
 npm publish --access public
 ```
 
-scope 包必须加 `--access public`；`private` 字段必须已删除（本包已删）。
+无 scope 包不需要 `--access public`；`private` 字段必须已删除（本包已删）。
 
 ## 4. 上架市场
 
@@ -46,7 +46,7 @@ DSH 市场的列表不在市场仓库里，而是实时读 `awesome-dsh-plugin/a
 
 ## 5. 上架之后
 
-- 用户安装方式：DSH「插件 → 添加插件」填 `@jinyanjadeword/dsh-prompt-studio`，或在市场里一键安装。
+- 用户安装方式：DSH「插件 → 添加插件」填 `dsh-prompt-panel`，或在市场里一键安装。
 - 升级：改 `version` 后重新 `npm publish`；市场按 npm 版本号提示更新。
 - 兼容性：`package.json` 的 `engines.dsh` 是 `>=0.2.1`，市场用它显示与当前宿主的兼容状态。
 - 收录 ≠ 背书：README 里已写明「它会改写系统提示词」，这个提示不要删。

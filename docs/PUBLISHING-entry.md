@@ -1,10 +1,10 @@
 # awesome-dsh-plugin 条目（提交用）
 
-PR 只加**一个** YAML 文件：`data/plugins/jinyanjadeword__dsh-prompt-studio.yml`（文件名里的 `jinyanjadeword__dsh-prompt-studio` 用双下划线连接）。
+PR 只加**一个** YAML 文件：`data/plugins/jinyanjadeword__dsh-prompt-panel.yml`（文件名里的 `jinyanjadeword__dsh-prompt-panel` 用双下划线连接）。
 
 ```yaml
-url: https://github.com/jinyanjadeword/dsh-prompt-studio
-name: jinyanjadeword/dsh-prompt-studio
+url: https://github.com/jinyanjadeword/dsh-prompt-panel
+name: jinyanjadeword/dsh-prompt-panel
 category: tools
 description:
   en: Read and edit this conversation's system prompt section by section in a sidebar panel, with note bars, folding, drag-and-drop groups, added paragraphs and local presets.
@@ -13,7 +13,7 @@ description:
 
 要点（来自仓库的 `contributing.md` 与两条实际投稿记录）：
 
-- `url` 必须与仓库地址**完全一致**（统一用 `https://github.com/jinyanjadeword/dsh-prompt-studio`，不要带 `.git`）。
+- `url` 必须与仓库地址**完全一致**（统一用 `https://github.com/jinyanjadeword/dsh-prompt-panel`，不要带 `.git`）。
 - `name` 是 `owner/repo`。
 - `category` 取一个有效值：`agi ui usage theme model identity session memory tools wsl browser vision voice docs skill workflow git notify dev security remote market fun`。这个插件做的是"改会话系统提示词 + 提供面板"，选 `tools`；想强调会话级也行，但一个插件只归一类。
 - `description.en` 必填且**以句号结尾**；`description.zh` 可选。值里出现 `: `（冒号+空格）必须加引号，否则 YAML 解析失败——上面英文里的分号是刻意的，别改成冒号。

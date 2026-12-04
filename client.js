@@ -12,7 +12,7 @@
  */
 
 window.__ModuleLoader__.load({
-  id: '@jinyanjadeword/dsh-prompt-studio',
+  id: 'dsh-prompt-panel',
   factory(require) {
     const React = require('react')
     const h = React.createElement
@@ -26,7 +26,7 @@ window.__ModuleLoader__.load({
     /* Reserved preset written by `saveoriginal`; the host refuses to delete it. */
     const ORIGINAL_PRESET = '原始提示词'
 
-    const ID = '@jinyanjadeword/dsh-prompt-studio'
+    const ID = 'dsh-prompt-panel'
     const NS = 'promptStudio'
     const KIND = 'prompt-studio'
 

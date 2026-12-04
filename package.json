@@ -1,5 +1,5 @@
 {
-  "name": "@jinyanjadeword/dsh-prompt-studio",
+  "name": "dsh-prompt-panel",
   "version": "0.9.0",
   "description": "Read this conversation's system prompt section by section in a right-sidebar panel: full text, editable in place, note bars, folding, drag-and-drop groups, added paragraphs that switch off, local presets that keep the section structure, and a default preset per workspace or globally.",
   "type": "module",
@@ -17,9 +17,9 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/jinyanjadeword/dsh-prompt-studio.git"
+    "url": "git+https://github.com/jinyanjadeword/dsh-prompt-panel.git"
   },
-  "homepage": "https://github.com/jinyanjadeword/dsh-prompt-studio#readme",
+  "homepage": "https://github.com/jinyanjadeword/dsh-prompt-panel#readme",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
