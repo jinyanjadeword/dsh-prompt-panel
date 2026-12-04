@@ -11,7 +11,7 @@
  * survive a host restart. It never touches the Session log, whose plugin-record
  * writer is reserved for the repository's own experimental packages.
  *
- * @module dsh-prompt-studio
+ * @module @jinyanjadeword/dsh-prompt-studio
  */
 
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
@@ -1188,7 +1188,7 @@ export function apply(ctx) {
 
   ctx.inject(['commands'], (commandCtx) => {
     commandCtx.commands.register({
-      definitionId: 'dsh-prompt-studio',
+      definitionId: '@jinyanjadeword/dsh-prompt-studio',
       name: 'prompt',
       description: '查看并逐段修改本会话的系统提示词',
       input: { hint: 'dump | sections | show | text <name> | edit <name> <body> | disable <name> | remove <name> | reset <name> | add <body> | clear | presets | savepreset <name> | loadpreset <name> | delpreset <name> | saveoriginal [name] | defaults | setdefault workspace|global <name> | cleardefault workspace|global|all | restoredefaults' },
