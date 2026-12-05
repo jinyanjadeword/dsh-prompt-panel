@@ -579,6 +579,11 @@ window.__ModuleLoader__.load({
       const [autoTranslate, setAutoTranslate] = React.useState(() => readAutoTranslate())
       /** Sections a request is already in flight for, so effects cannot double-fire. */
       const inFlight = React.useRef(new Set())
+      /* `(section, text)` pairs already asked for in this page load. */
+      /* One automatic request per (section, source text) per page load. Without it
+   * a failed or cached request would be re-issued on every render, filling the
+   * chat with commands. */
+  const requested = React.useRef(new Set())
 
       const defaultsApplied = React.useRef(false)
       /** A note typed for a section that does not exist yet. */
@@ -1009,6 +1014,7 @@ window.__ModuleLoader__.load({
       const requestTranslation = async (row) => {
         if (inFlight.current.has(row.name)) return
         inFlight.current.add(row.name)
+        const sourceHash = textHash(row.text)
         setTranslating(current => ({ ...current, [row.name]: 'pending' }))
         try {
           const outcome = await run(`/prompt translate ${row.name}`)
@@ -1019,7 +1025,10 @@ window.__ModuleLoader__.load({
             return
           }
           setTranslations(current => {
-            const next = { ...current, [row.name]: parsed }
+            /* `hash` is the host's cache key, `sourceHash` the panel's own digest of
+             * the same text: only the latter can be compared with `textHash`, the
+             * two hashes come from different algorithms. */
+            const next = { ...current, [row.name]: { ...parsed, sourceHash } }
             writeTranslations(sessionId, next)
             return next
           })
@@ -1037,8 +1046,9 @@ window.__ModuleLoader__.load({
 
       /*
        * Auto-translate what the reader opened. At most two requests run at once,
-       * a cached translation for the same text is reused, and a failed section
-       * stays failed until the reader retries, so this effect cannot loop.
+       * a cached translation for the same text is reused, and each (section, text)
+       * pair is requested once per page load: a failed section waits for the
+       * reader's retry instead of looping.
        */
       React.useEffect(() => {
         if (!autoTranslate) return
@@ -1048,10 +1058,14 @@ window.__ModuleLoader__.load({
           if (row.text.trim() === '') continue
           if (inFlight.current.has(row.name)) continue
           if (translating[row.name] !== undefined) continue
+          const sourceHash = textHash(row.text)
           const cached = translations[row.name]
-          if (cached !== undefined && cached.hash === textHash(row.text)) continue
+          if (cached !== undefined && cached.sourceHash === sourceHash) continue
+          const key = `${row.name}:${sourceHash}`
+          if (requested.current.has(key)) continue
           if (started >= 2) break
           started += 1
+          requested.current.add(key)
           void requestTranslation(row)
         }
       }, [rows, folded, autoTranslate, translations, translating])
@@ -1252,7 +1266,7 @@ window.__ModuleLoader__.load({
           style: { padding: '2px 6px', fontSize: '12px', lineHeight: 1, alignSelf: 'center' },
         }, '🗑')
         const translation = translations[row.name]
-        const translationStale = translation === undefined || translation.hash !== textHash(row.text)
+        const translationStale = translation === undefined || translation.sourceHash !== textHash(row.text)
         const translationState = translating[row.name]
         const translationShown = translationOpen[row.name] !== false
         const translationFold = () => setTranslationOpen({ ...translationOpen, [row.name]: !translationShown })
