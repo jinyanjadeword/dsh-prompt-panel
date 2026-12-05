@@ -129,6 +129,16 @@ window.__ModuleLoader__.load({
       tip: '保存会以 `/prompt …` 命令提交，对话里会多一条命令记录。',
       dirty: '未保存',
       saved: '已保存',
+      translate: '译文',
+      translating: '翻译中…',
+      translateFailed: '翻译失败',
+      retranslate: '重新翻译',
+      translateNow: '翻译',
+      showTranslation: '展开译文',
+      hideTranslation: '收起译文',
+      autoTranslate: '自动翻译',
+      autoTranslateHint: '展开段落时自动翻译成中文；每次新内容会调用一次模型',
+      translationOff: '（这一段已停用，译文仍按原文生成）',
     }
     const en = {
       title: 'Prompt',
@@ -229,6 +239,16 @@ window.__ModuleLoader__.load({
       tip: 'Saving submits a `/prompt …` command, so the conversation keeps a record.',
       dirty: 'unsaved',
       saved: 'saved',
+      translate: 'Translation',
+      translating: 'Translating…',
+      translateFailed: 'Translation failed',
+      retranslate: 'Translate again',
+      translateNow: 'Translate',
+      showTranslation: 'Show translation',
+      hideTranslation: 'Hide translation',
+      autoTranslate: 'Auto-translate',
+      autoTranslateHint: 'Translate a section when it is expanded; new text costs one model call',
+      translationOff: '(section is off; its translation still follows the text)',
     }
 
     const baseButton = {
@@ -378,6 +398,62 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Translations are cached in this browser, keyed by the section text hash. */
+    function translationsKey(sessionId) {
+      return `dsh.prompt-studio.translations.${sessionId ?? 'unknown'}`
+    }
+
+    function readTranslations(sessionId) {
+      try {
+        const parsed = JSON.parse(window.localStorage.getItem(translationsKey(sessionId)) ?? '{}')
+        return parsed !== null && typeof parsed === 'object' ? parsed : {}
+      } catch {
+        return {}
+      }
+    }
+
+    function writeTranslations(sessionId, entries) {
+      try {
+        window.localStorage.setItem(translationsKey(sessionId), JSON.stringify(entries))
+      } catch {
+        // Caching is a convenience: a lost write only costs another model call.
+      }
+    }
+
+    /** FNV-1a over the section text; changes whenever the text changes. */
+    function textHash(text) {
+      let hash = 0x811c9dc5
+      for (let index = 0; index < text.length; index += 1) {
+        hash ^= text.charCodeAt(index)
+        hash = Math.imul(hash, 0x01000193) >>> 0
+      }
+      return hash.toString(16).padStart(8, '0')
+    }
+
+    /** Split the host report into its hash header and the translated body. */
+    function parseTranslation(report) {
+      const match = /^# prompt-studio:translation ([0-9a-f]+) (\d+)\r?\n([\s\S]*)$/u.exec(String(report ?? ''))
+      if (match === null) return null
+      return { hash: match[1], text: match[3] }
+    }
+
+    /** Auto-translate is a browser preference, defaulting to on. */
+    function readAutoTranslate() {
+      try {
+        return window.localStorage.getItem('dsh.prompt-studio.autotranslate') !== '0'
+      } catch {
+        return true
+      }
+    }
+
+    function writeAutoTranslate(value) {
+      try {
+        window.localStorage.setItem('dsh.prompt-studio.autotranslate', value ? '1' : '0')
+      } catch {
+        // Preference only.
+      }
+    }
+
     /** Group layout is local to this browser; it never reaches the model. */
     function layoutKey(sessionId) {
       return `dsh.prompt-studio.layout.${sessionId ?? 'unknown'}`
@@ -494,6 +570,15 @@ window.__ModuleLoader__.load({
       /** The group whose title is being renamed, and the text being typed. */
       const [editingTitle, setEditingTitle] = React.useState(null)
       const [titleDraft, setTitleDraft] = React.useState('')
+      /** Cached translations by section name; the value carries the source hash. */
+      const [translations, setTranslations] = React.useState(() => readTranslations(sessionId))
+      /** Sections with a translation in flight, or the failure text of the last attempt. */
+      const [translating, setTranslating] = React.useState({})
+      /** Translations the reader folded away; they start open. */
+      const [translationOpen, setTranslationOpen] = React.useState({})
+      const [autoTranslate, setAutoTranslate] = React.useState(() => readAutoTranslate())
+      /** Sections a request is already in flight for, so effects cannot double-fire. */
+      const inFlight = React.useRef(new Set())
 
       const defaultsApplied = React.useRef(false)
       /** A note typed for a section that does not exist yet. */
@@ -920,6 +1005,57 @@ window.__ModuleLoader__.load({
       /** Unfold every section without touching the groups. */
       const expandSections = () => setFolded({})
 
+      /** Ask the host to translate one section; the host bills at most one call per text. */
+      const requestTranslation = async (row) => {
+        if (inFlight.current.has(row.name)) return
+        inFlight.current.add(row.name)
+        setTranslating(current => ({ ...current, [row.name]: 'pending' }))
+        try {
+          const outcome = await run(`/prompt translate ${row.name}`)
+          const parsed = parseTranslation(outcome?.text)
+          if (parsed === null) {
+            const reason = String(outcome?.text ?? '').trim()
+            setTranslating(current => ({ ...current, [row.name]: reason === '' ? t('translateFailed') : reason }))
+            return
+          }
+          setTranslations(current => {
+            const next = { ...current, [row.name]: parsed }
+            writeTranslations(sessionId, next)
+            return next
+          })
+          setTranslating(current => {
+            const next = { ...current }
+            delete next[row.name]
+            return next
+          })
+        } catch (error) {
+          setTranslating(current => ({ ...current, [row.name]: error instanceof Error ? error.message : String(error) }))
+        } finally {
+          inFlight.current.delete(row.name)
+        }
+      }
+
+      /*
+       * Auto-translate what the reader opened. At most two requests run at once,
+       * a cached translation for the same text is reused, and a failed section
+       * stays failed until the reader retries, so this effect cannot loop.
+       */
+      React.useEffect(() => {
+        if (!autoTranslate) return
+        let started = 0
+        for (const row of rows) {
+          if (folded[row.name] === true) continue
+          if (row.text.trim() === '') continue
+          if (inFlight.current.has(row.name)) continue
+          if (translating[row.name] !== undefined) continue
+          const cached = translations[row.name]
+          if (cached !== undefined && cached.hash === textHash(row.text)) continue
+          if (started >= 2) break
+          started += 1
+          void requestTranslation(row)
+        }
+      }, [rows, folded, autoTranslate, translations, translating])
+
       if (!loaded) {
         return h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', padding: '12px', fontSize: '13px', lineHeight: '1.5' } },
           h('div', null, h(Btn, { variant: 'primary', disabled: busy, onClick: () => { void act('/prompt dump') } }, t('view'))),
@@ -1115,6 +1251,59 @@ window.__ModuleLoader__.load({
           },
           style: { padding: '2px 6px', fontSize: '12px', lineHeight: 1, alignSelf: 'center' },
         }, '🗑')
+        const translation = translations[row.name]
+        const translationStale = translation === undefined || translation.hash !== textHash(row.text)
+        const translationState = translating[row.name]
+        const translationShown = translationOpen[row.name] !== false
+        const translationFold = () => setTranslationOpen({ ...translationOpen, [row.name]: !translationShown })
+        const translationBlock = h('div', {
+          style: {
+            margin: '2px 10px 8px', paddingTop: '6px',
+            borderTop: '1px dashed var(--dsw-border, rgba(127,127,127,.35))',
+            display: 'flex', flexDirection: 'column', gap: '4px',
+          },
+        },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '6px' } },
+            h('span', { style: { fontSize: '11px', opacity: 0.6, flex: '1 1 auto' } }, t('translate')),
+            translationState === 'pending'
+              ? h('span', { style: { fontSize: '11px', opacity: 0.6, flex: '0 0 auto' } }, t('translating'))
+              : null,
+            translationState === undefined && translation !== undefined && !translationStale
+              ? h('button', { type: 'button', onClick: translationFold, style: { ...foldButton, flex: '0 0 auto' } },
+                  t(translationShown ? 'hideTranslation' : 'showTranslation'))
+              : null,
+            translationState === undefined
+              ? h('button', {
+                  type: 'button',
+                  disabled: busy,
+                  onClick: () => { void requestTranslation(row) },
+                  style: { ...foldButton, flex: '0 0 auto' },
+                }, t(translation !== undefined && !translationStale ? 'retranslate' : 'translateNow'))
+              : translationState === 'pending'
+                ? null
+                : h('button', {
+                    type: 'button',
+                    disabled: busy,
+                    onClick: () => {
+                      setTranslating(current => {
+                        const next = { ...current }
+                        delete next[row.name]
+                        return next
+                      })
+                      void requestTranslation(row)
+                    },
+                    style: { ...foldButton, flex: '0 0 auto' },
+                  }, t('retranslate')),
+          ),
+          translationState !== undefined && translationState !== 'pending'
+            ? h('div', { style: { fontSize: '11px', opacity: 0.7, whiteSpace: 'pre-wrap' } },
+                `${t('translateFailed')}：${translationState}`)
+            : null,
+          translation !== undefined && translationShown && translationState !== 'pending'
+            ? h('div', { style: { fontSize: '12px', lineHeight: '1.65', whiteSpace: 'pre-wrap', wordBreak: 'break-word', opacity: 0.9 } },
+                translation.text)
+            : null,
+        )
         return h('div', {
           key: row.name,
           onDragOver: (event) => {
@@ -1189,6 +1378,7 @@ window.__ModuleLoader__.load({
               },
             }),
           ),
+          foldedAway ? null : translationBlock,
           changed
             ? h('div', { style: { display: 'flex', gap: '6px', alignItems: 'center', padding: '4px 10px 6px' } },
                 h(Btn, { variant: 'primary', disabled: busy, onClick: () => save(row) }, t('save')),

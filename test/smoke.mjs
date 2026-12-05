@@ -10,7 +10,11 @@
 
 import { apply } from '../index.js'
 
-const session = { id: 'smoke-session', ownEvents: () => [] }
+const session = {
+  id: 'smoke-session',
+  ownEvents: () => [],
+  requestHeader: () => ({ config: { provider: 'test-provider', model: 'test-model' } }),
+}
 
 const BASE = [
   { name: 'harness:identity', order: -1000, text: 'You are an AI agent.' },
@@ -26,6 +30,9 @@ let command = undefined
 
 /** `agent/created` listeners registered by the plugin. */
 const createdListeners = []
+
+/** Every `llm.stream` call, in order. */
+const llmCalls = []
 
 const systemPrompt = {
   section() {},
@@ -49,6 +56,15 @@ const systemPrompt = {
 
 const ctx = {
   systemPrompt,
+  /** Records every model call, so caching can be asserted. */
+  llm: {
+    async *stream(options) {
+      llmCalls.push(options)
+      yield { type: 'text-delta', text: `译文(${options.model})：` }
+      yield { type: 'text-delta', text: '读文件请用 read。' }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    },
+  },
   on(event, listener) {
     if (event === 'system-prompt/assemble') listeners.push(listener)
     if (event === 'agent/created') createdListeners.push(listener)
@@ -56,6 +72,9 @@ const ctx = {
   inject(services, callback) {
     if (services.includes('tools')) {
       callback({ tools: { register(definition) { tool = definition } } })
+    }
+    if (services.includes('llm')) {
+      callback({ llm: ctx.llm })
     }
     if (services.includes('commands')) {
       callback({ commands: { register(definition) { command = definition } } })
@@ -264,6 +283,28 @@ assert(!existsSync(join(scratch, 'prompt-studio', 'smoke-child-session.json')), 
 result = await call({ action: 'cleardefault' })
 assert(result.ok === true && result.report.includes('全部默认'), 'cleardefault without scope clears everything')
 assert((await call({ action: 'defaults' })).report.includes('全局默认：未设置'), 'cleardefault leaves nothing behind')
+
+// Translation goes through the conversation's own model route and is cached
+// per source text, so opening the same section twice costs one call.
+const callsBefore = llmCalls.length
+result = await call({ action: 'translate', name: 'tool:read' })
+assert(result.ok === true, 'translate succeeds')
+assert(/^# prompt-studio:translation [0-9a-f]+ \d+\n/u.test(result.report), 'translate answers with a hash header')
+assert(result.report.includes('译文(test-model)：读文件请用 read。'), 'translate returns the streamed text')
+assert(llmCalls.length === callsBefore + 1, 'one model call per translation')
+assert(llmCalls[callsBefore].provider === 'test-provider' && llmCalls[callsBefore].model === 'test-model', 'translate reuses the session route')
+assert(llmCalls[callsBefore].messages[0].content[0].text.includes('Translate the text below into 简体中文'), 'translate asks for the target language')
+assert(llmCalls[callsBefore].maxTokens >= 800, 'translate asks for a usable token budget')
+assert(existsSync(join(scratch, 'prompt-studio', 'translations', 'smoke-session.json')), 'the translation is cached on disk')
+
+result = await call({ action: 'translate', name: 'tool:read' })
+assert(result.ok === true && llmCalls.length === callsBefore + 1, 'the same text is served from cache')
+
+result = await call({ action: 'translate', name: 'tool:read', language: 'English' })
+assert(result.ok === true && llmCalls.length === callsBefore + 2, 'another language is translated again')
+
+result = await call({ action: 'translate', name: 'no:such:section' })
+assert(result.ok === false && result.report.includes('没有可翻译的正文'), 'a missing section is reported')
 
 await call({ action: 'clear' })
 await call({ action: 'delpreset', name: 'layout-only' })

@@ -1,7 +1,7 @@
 {
   "name": "dsh-prompt-panel",
-  "version": "0.9.1",
-  "description": "Read this conversation's system prompt section by section in a right-sidebar panel: full text, editable in place, note bars, folding, drag-and-drop groups, added paragraphs that switch off, local presets that keep the section structure, and a default preset per workspace or globally.",
+  "version": "0.10.0",
+  "description": "Edit this Session's system prompt section by section in the right sidebar, translate it on expand, and save presets with a default per workspace or globally.",
   "type": "module",
   "license": "MIT",
   "author": "jadew",

@@ -14,6 +14,7 @@
  * @module dsh-prompt-panel
  */
 
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
@@ -163,6 +164,50 @@ function presetDir() {
 function presetPath(name) {
   const safe = String(name).replace(/[\\/:*?"<>|\s]/gu, '_').slice(0, 60)
   return join(presetDir(), `${safe === '' ? 'preset' : safe}.json`)
+}
+
+/** Directory caching translations, one file per Session. */
+function translationDir() {
+  return join(storeDir(), 'translations')
+}
+
+/**
+ * File caching one Session's section translations.
+ * @param session - Session whose translations are cached.
+ * @returns an absolute file path.
+ */
+function translationPath(session) {
+  const safe = String(session?.id ?? 'unknown').replace(/[^A-Za-z0-9._-]/gu, '_')
+  return join(translationDir(), `${safe}.json`)
+}
+
+/**
+ * Read the cached translations of one Session.
+ * @param session - Session whose translations are cached.
+ * @returns a map from section name to `{ hash, language, text, at }`; a missing or broken file reads as empty.
+ */
+function readTranslations(session) {
+  try {
+    const parsed = JSON.parse(readFileSync(translationPath(session), 'utf8'))
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    return parsed
+  } catch (error) {
+    return {}
+  }
+}
+
+/**
+ * Persist the cached translations of one Session.
+ * @param session - Session whose translations are cached.
+ * @param entries - map from section name to `{ hash, language, text, at }`.
+ */
+function writeTranslations(session, entries) {
+  try {
+    mkdirSync(translationDir(), { recursive: true })
+    writeFileSync(translationPath(session), JSON.stringify(entries))
+  } catch (error) {
+    /* A cache write failure only costs another model call later. */
+  }
 }
 
 /** File holding which preset is the default for a workspace or for everything. */
@@ -480,6 +525,135 @@ async function composePrompt(ctx, agent) {
 }
 
 /**
+ * Resolve the provider/model pair the current conversation already routes to.
+ * @param agent - agent whose route is requested.
+ * @returns the route, or undefined when nothing has been routed yet.
+ */
+function latestRoute(agent) {
+  const session = agent?.session
+  try {
+    const config = session?.requestHeader?.()?.config
+    if (config !== undefined && config !== null
+      && typeof config.provider === 'string' && config.provider !== ''
+      && typeof config.model === 'string' && config.model !== '') {
+      return { provider: config.provider, model: config.model }
+    }
+  } catch (error) {
+    /* Older session shapes do not expose requestHeader(); fall through. */
+  }
+  const options = agent?.options
+  if (options !== undefined && options !== null
+    && typeof options.provider === 'string' && options.provider !== ''
+    && typeof options.model === 'string' && options.model !== '') {
+    return { provider: options.provider, model: options.model }
+  }
+  return undefined
+}
+
+/**
+ * Read one section's current text, including overrides and added paragraphs.
+ * @param ctx - plugin context.
+ * @param agent - agent whose assembly is requested.
+ * @param name - section name as listed by `sections`.
+ * @returns the text the panel shows for that section (empty when unknown).
+ */
+async function currentSectionText(ctx, agent, name) {
+  if (agent === undefined || agent === null) return ''
+  const session = agent.session
+  try {
+    const assembly = await ctx.systemPrompt.assemble({ agent, scope: agent })
+    const section = (assembly.sections ?? []).find(item => item.name === name)
+    if (section !== undefined) {
+      const raw = typeof section.text === 'string' ? section.text : ''
+      return interpolateVariables(raw, assembly.variables)
+    }
+  } catch (error) {
+    /* Fall back to the stored state below. */
+  }
+  const state = session === undefined ? emptyState() : readState(session) ?? emptyState()
+  const added = findAdded(state, name)
+  if (added !== undefined) return added.text
+  const base = session === undefined ? undefined : baseTexts.get(session)
+  const original = base === undefined ? undefined : base.get(name)
+  return typeof original === 'string' ? original : ''
+}
+
+/**
+ * The `llm` service. A plugin that did not declare it in `inject` cannot read
+ * `ctx.llm` (cordis throws "cannot get property ... without inject"), so `apply`
+ * captures it through dynamic injection and hands it over here.
+ */
+let llmService = undefined
+
+/** Prefer the context's own service, fall back to the injected handle. */
+function llmOf(ctx) {
+  try {
+    if (ctx.llm !== undefined && ctx.llm !== null) return ctx.llm
+  } catch {
+    /* Not declared in `inject`: the captured service is the way in. */
+  }
+  return llmService
+}
+
+/**
+ * Translate one section with the conversation's own model route.
+ * Results are cached per Session and keyed by the source hash, so folding a
+ * section away and back never bills a second request.
+ * @param ctx - plugin context owning `llm`.
+ * @param agent - agent whose route and text are used.
+ * @param name - section name as listed by `sections`.
+ * @param language - target language as typed (e.g. `简体中文`).
+ * @param signal - optional cancellation signal.
+ * @returns `{ hash, text, cached }`.
+ */
+async function translateSection(ctx, agent, name, language, signal) {
+  const session = agent?.session
+  const source = await currentSectionText(ctx, agent, name)
+  if (source.trim() === '') throw new Error(`段落 ${name} 没有可翻译的正文。`)
+  const hash = createHash('sha1').update(`${language}\n${source}`).digest('hex').slice(0, 16)
+  const cache = readTranslations(session)
+  const cached = cache[name]
+  if (cached !== undefined && cached.hash === hash && typeof cached.text === 'string') {
+    return { hash, text: cached.text, cached: true }
+  }
+  const route = latestRoute(agent)
+  if (route === undefined) throw new Error('找不到当前会话的模型路由（provider/model），无法翻译。')
+  const llm = llmOf(ctx)
+  if (llm === undefined || llm === null || typeof llm.stream !== 'function') {
+    throw new Error('宿主没有挂载 llm 服务，无法翻译。')
+  }
+  const instruction = [
+    `Translate the text below into ${language}.`,
+    'Keep Markdown, code, identifiers, file paths, and line breaks exactly as they are.',
+    'Do not add explanations, notes, headings, or a preamble; output only the translation.',
+  ].join(' ')
+  let translated = ''
+  const stream = llm.stream({
+    provider: route.provider,
+    model: route.model,
+    messages: [{ role: 'user', content: [{ type: 'text', text: `${instruction}\n\n---\n\n${source}` }] }],
+    maxTokens: Math.min(8000, Math.max(800, Math.ceil(source.length * 0.9))),
+    ...(signal === undefined ? {} : { signal }),
+  })
+  for await (const chunk of stream) {
+    if (chunk === null || typeof chunk !== 'object') continue
+    if (chunk.type === 'text-delta' && typeof chunk.text === 'string') translated += chunk.text
+    if (chunk.type === 'finish') {
+      const reason = chunk.reason
+      if (reason !== undefined && (reason.kind === 'error' || reason.kind === 'aborted')) {
+        const failure = reason.failure
+        throw new Error(failure?.message ?? failure?.code ?? `模型返回 ${reason.kind}`)
+      }
+    }
+  }
+  const text = translated.trim()
+  if (text === '') throw new Error('模型没有返回译文。')
+  cache[name] = { hash, language, text, at: new Date().toISOString() }
+  writeTranslations(session, cache)
+  return { hash, text, cached: false }
+}
+
+/**
  * List the live sections of one agent's prompt, after overrides.
  * @param ctx - plugin context.
  * @param agent - agent whose assembly is requested.
@@ -679,6 +853,20 @@ async function runAction(ctx, agent, args) {
 
   if (action === 'dump' || action === 'full') {
     return { ok: true, report: await dumpSections(ctx, agent) }
+  }
+
+  if (action === 'translate' || action === 'trans') {
+    if (session === undefined) return { ok: false, report: '当前没有可操作的会话。' }
+    if (target === '') return { ok: false, report: '缺少 name：请提供要翻译的段落名。' }
+    const language = typeof args?.language === 'string' && args.language.trim() !== ''
+      ? args.language.trim()
+      : '简体中文'
+    try {
+      const result = await translateSection(ctx, agent, target, language, args?.signal)
+      return { ok: true, report: `# prompt-studio:translation ${result.hash} ${result.text.length}\n${result.text}` }
+    } catch (error) {
+      return { ok: false, report: `翻译失败：${error instanceof Error ? error.message : String(error)}` }
+    }
   }
 
   if (action === 'clear' || action === 'clearall' || action === 'off') {
@@ -979,13 +1167,14 @@ function createTool(ctx) {
       '`saveoriginal` stores the untouched prompt as a preset; `defaults` reports the default preset;',
       '`setdefault` selects a workspace or global default (`scope: workspace|global`); `cleardefault` clears it; `restoredefaults` drops every change and reloads the default preset (or the untouched prompt when none is set).',
       'Changes apply to this Session only and never edit deployment files.',
+      '`translate` returns one section translated by the conversation\'s own model route (`language` defaults to Simplified Chinese).',
     ].join(' '),
     parameters: {
       type: 'object',
       properties: {
         action: {
           type: 'string',
-          enum: ['show', 'sections', 'dump', 'text', 'status', 'edit', 'disable', 'remove', 'reset', 'add', 'deladd', 'clear', 'presets', 'savepreset', 'loadpreset', 'delpreset', 'saveoriginal', 'defaults', 'setdefault', 'cleardefault', 'restoredefaults'],
+          enum: ['show', 'sections', 'dump', 'text', 'status', 'edit', 'disable', 'remove', 'reset', 'add', 'deladd', 'clear', 'presets', 'savepreset', 'loadpreset', 'delpreset', 'saveoriginal', 'defaults', 'setdefault', 'cleardefault', 'restoredefaults', 'translate'],
           description: 'What to do with the conversation system prompt.',
         },
         name: {
@@ -1004,6 +1193,10 @@ function createTool(ctx) {
         layout: {
           type: 'string',
           description: 'Optional JSON layout (groups, assignment, order) to store with savepreset.',
+        },
+        language: {
+          type: 'string',
+          description: 'Target language for translate, e.g. 简体中文 or English. Defaults to 简体中文.',
         },
       },
       required: ['action'],
@@ -1110,6 +1303,9 @@ function parseCommandInput(rawInput) {
     case 'restoredefaults':
     case 'resetdefault':
       return { action: 'restoredefaults' }
+    case 'translate':
+    case 'trans':
+      return { action: 'translate', name: rest.trim() }
 
     case 'edit': {
       const [name, body] = splitOnce()
@@ -1186,12 +1382,18 @@ export function apply(ctx) {
     toolsCtx.tools.register(createTool(ctx))
   })
 
+  /* `llm` is not in `inject`, so it is captured through dynamic injection: the
+   * callback runs once the service exists, wherever this plugin is mounted. */
+  ctx.inject(['llm'], (llmCtx) => {
+    llmService = llmCtx.llm
+  })
+
   ctx.inject(['commands'], (commandCtx) => {
     commandCtx.commands.register({
       definitionId: 'dsh-prompt-panel',
       name: 'prompt',
       description: '查看并逐段修改本会话的系统提示词',
-      input: { hint: 'dump | sections | show | text <name> | edit <name> <body> | disable <name> | remove <name> | reset <name> | add <body> | clear | presets | savepreset <name> | loadpreset <name> | delpreset <name> | saveoriginal [name] | defaults | setdefault workspace|global <name> | cleardefault workspace|global|all | restoredefaults' },
+      input: { hint: 'dump | sections | show | text <name> | edit <name> <body> | disable <name> | remove <name> | reset <name> | add <body> | clear | presets | savepreset <name> | loadpreset <name> | delpreset <name> | saveoriginal [name] | defaults | setdefault workspace|global <name> | cleardefault workspace|global|all | restoredefaults | translate <name>' },
       async handler(invocation) {
         const result = await runAction(ctx, invocation.agent, parseCommandInput(invocation.rawInput))
         return result.ok ? { kind: 'success', text: result.report } : { kind: 'error', text: result.report }
