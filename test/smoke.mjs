@@ -197,7 +197,7 @@ assert(!(await call({ action: 'sections' })).report.includes('prompt-studio:adde
 
 // Presets keep the section structure: a layout-only preset (no section edits)
 // must restore "no edits", not a flattened single paragraph.
-const { mkdtempSync, rmSync } = await import('node:fs')
+const { mkdtempSync, readFileSync: readPresetFile, rmSync } = await import('node:fs')
 const { tmpdir } = await import('node:os')
 const { join } = await import('node:path')
 const scratch = mkdtempSync(join(tmpdir(), 'prompt-studio-smoke-'))
@@ -268,14 +268,48 @@ assert(result.report.includes('# prompt-studio:layout'), 'restoredefaults answer
 const restoredState = JSON.parse(readFileSyncNow(join(scratch, 'prompt-studio', 'smoke-session.json'), 'utf8'))
 assert(restoredState.sections['tool:read']?.text === '预设里的改法。', 'restoredefaults applies the preset edit')
 
+// The panel also saves the grey notes, so applying a preset brings its group
+// names and annotations back instead of the generic fallbacks.
+const decoratedLayout = {
+  groups: [{ id: 'g1', title: '新建分组' }],
+  assign: {},
+  order: [],
+  containers: ['custom:g1'],
+  titles: { 'custom:g1': '本工作区指引' },
+}
+const decoratedNotes = { 'prompt-studio:added:add-1': '这条注释来自预设' }
+await call({ action: 'savepreset', name: 'decorated', text: JSON.stringify({ layout: decoratedLayout, notes: decoratedNotes }) })
+const decoratedPreset = JSON.parse(readPresetFile(join(scratch, 'prompt-studio', 'presets', 'decorated.json'), 'utf8'))
+assert(decoratedPreset.notes === JSON.stringify(decoratedNotes), 'preset stores the panel notes')
+assert(decoratedPreset.layout === JSON.stringify(decoratedLayout), 'preset still stores the panel layout')
+await call({ action: 'clear' })
+result = await call({ action: 'loadpreset', name: 'decorated' })
+assert(result.report.includes('# prompt-studio:notes '), 'loadpreset echoes the notes')
+const echoedNotesLine = result.report.split('\n').find(line => line.startsWith('# prompt-studio:notes '))
+const echoedNotes = JSON.parse(Buffer.from(echoedNotesLine.slice('# prompt-studio:notes '.length).trim(), 'base64').toString('utf8'))
+assert(echoedNotes['prompt-studio:added:add-1'] === '这条注释来自预设', 'loadpreset restores the exact notes')
+assert(existsSync(join(scratch, 'prompt-studio', 'smoke-session.seed.json')), 'applying a preset seeds its decorations')
+const seedReport = (await call({ action: 'seed' })).report
+assert(seedReport.includes('# prompt-studio:seed'), 'seed answers with a marker')
+const seededLayoutLine = seedReport.split('\n').find(line => line.startsWith('# prompt-studio:layout '))
+assert(seededLayoutLine !== undefined, 'seed echoes the seeded layout')
+const seededLayout = JSON.parse(Buffer.from(seededLayoutLine.slice('# prompt-studio:layout '.length).trim(), 'base64').toString('utf8'))
+assert(seededLayout.titles['custom:g1'] === '本工作区指引', 'seed echoes the renamed group')
+const seededNotesLine = seedReport.split('\n').find(line => line.startsWith('# prompt-studio:notes '))
+assert(seededNotesLine !== undefined, 'seed echoes the notes')
+
 // A brand-new Session is seeded from its workspace default.
 const created = { id: 'smoke-new-session', header: { cwd: 'C:/work' } }
+await call({ action: 'setdefault', scope: 'workspace', name: 'decorated' })
 createdListeners[0]({ agent: { session: created } })
 await new Promise(resolve => setTimeout(resolve, 20))
 const seededFile = join(scratch, 'prompt-studio', 'smoke-new-session.json')
 assert(existsSync(seededFile), 'a new Session gets the default preset')
 const seeded = JSON.parse(readFileSyncNow(seededFile, 'utf8'))
 assert(seeded.sections['tool:read']?.text === '预设里的改法。', 'the seeded Session carries the preset edit')
+const decoratedSeed = JSON.parse(readFileSyncNow(join(scratch, 'prompt-studio', 'smoke-new-session.seed.json'), 'utf8'))
+assert(JSON.parse(decoratedSeed.layout).titles['custom:g1'] === '本工作区指引', 'the seeded Session gets the group name')
+assert(JSON.parse(decoratedSeed.notes)['prompt-studio:added:add-1'] === '这条注释来自预设', 'the seeded Session gets the notes')
 
 // Subagents and forks already have a prompt: they are never seeded.
 const child = { id: 'smoke-child-session', header: { cwd: 'C:/work', origin: 'subagent' } }
@@ -312,8 +346,10 @@ result = await call({ action: 'translate', name: 'no:such:section' })
 assert(result.ok === false && result.report.includes('没有可翻译的正文'), 'a missing section is reported')
 
 await call({ action: 'clear' })
+assert(!existsSync(join(scratch, 'prompt-studio', 'smoke-session.seed.json')), 'clear forgets the seeded decorations')
 await call({ action: 'delpreset', name: 'layout-only' })
 await call({ action: 'delpreset', name: 'with-edit' })
+await call({ action: 'delpreset', name: 'decorated' })
 await call({ action: 'delpreset', name: 'newest' })
 rmSync(scratch, { recursive: true, force: true })
 

@@ -1,6 +1,6 @@
 {
   "name": "dsh-prompt-panel",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "description": "Edit this Session's system prompt section by section in the right sidebar, translate it on expand, and save presets with a default per workspace or globally.",
   "type": "module",
   "license": "MIT",

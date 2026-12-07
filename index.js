@@ -151,6 +151,63 @@ function storePath(sessionId) {
   return join(storeDir(), `${safe}.json`)
 }
 
+/**
+ * File holding the panel decorations a default preset seeded into one Session.
+ * The prompt sections are seeded on the host; the matching group layout and
+ * notes live in the browser, so the host keeps this copy for the panel to adopt
+ * the first time it opens that Session.
+ * @param session - Session whose seed is stored.
+ * @returns an absolute file path.
+ */
+function seedPath(session) {
+  const safe = String(session?.id ?? '').replace(/[^A-Za-z0-9._-]/gu, '_')
+  return join(storeDir(), `${safe === '' ? 'unknown' : safe}.seed.json`)
+}
+
+/**
+ * Read the decorations one Session was seeded with.
+ * @param session - Session whose seed is read.
+ * @returns `{ layout, notes }` JSON strings, or undefined when nothing was seeded.
+ */
+function readSeed(session) {
+  try {
+    const parsed = JSON.parse(readFileSync(seedPath(session), 'utf8'))
+    if (parsed === null || typeof parsed !== 'object') return undefined
+    const layout = typeof parsed.layout === 'string' ? parsed.layout : ''
+    const notes = typeof parsed.notes === 'string' ? parsed.notes : ''
+    if (layout === '' && notes === '') return undefined
+    return { layout, notes }
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Persist the decorations one Session was seeded with.
+ * @param session - Session being seeded.
+ * @param seed - `{ layout, notes }` JSON strings.
+ */
+function writeSeed(session, seed) {
+  try {
+    mkdirSync(storeDir(), { recursive: true })
+    writeFileSync(seedPath(session), JSON.stringify({ layout: seed.layout, notes: seed.notes }), 'utf8')
+  } catch {
+    /* A lost seed only costs the default grouping, never the prompt. */
+  }
+}
+
+/**
+ * Forget the decorations one Session was seeded with.
+ * @param session - Session whose seed is cleared.
+ */
+function clearSeed(session) {
+  try {
+    rmSync(seedPath(session), { force: true })
+  } catch {
+    /* Nothing to forget. */
+  }
+}
+
 /** Directory holding named prompt presets. */
 function presetDir() {
   return join(storeDir(), 'presets')
@@ -288,18 +345,26 @@ async function seedSessionFromDefault(session) {
   const name = defaultFor(header?.cwd)
   if (name === '') return
   if (readState(session) !== undefined) return
+  const preset = readPreset(name)
   const state = stateFromPreset(name)
   if (state === undefined) return
   await writeState(session, state)
+  /* The panel cannot read the preset file itself: keep the decorations it saved
+   * so the first time this Session opens, its groups and notes match the prompt.
+   * A whole-text preset has no per-section structure, so it has no layout. */
+  if (preset !== undefined && state.whole === '' && (preset.layout !== '' || preset.notes !== '')) {
+    writeSeed(session, { layout: preset.layout, notes: preset.notes })
+  }
 }
 
 /**
- * Accept a panel layout either as JSON or as a base64 JSON blob.
+ * Accept the panel's preset decorations, either as JSON or as a base64 JSON blob.
+ * The blob is either a bare layout (older panels) or `{ layout, notes }`.
  * @param raw - command body or tool argument.
- * @returns compact JSON string, or `''` when unusable.
+ * @returns `{ layout, notes }` compact JSON strings, empty when a part is absent.
  */
-function decodeLayout(raw) {
-  if (typeof raw !== 'string' || raw.trim() === '') return ''
+function decodeDecoration(raw) {
+  if (typeof raw !== 'string' || raw.trim() === '') return { layout: '', notes: '' }
   const text = raw.trim()
   let parsed
   try {
@@ -308,15 +373,23 @@ function decodeLayout(raw) {
     try {
       parsed = JSON.parse(Buffer.from(text, 'base64').toString('utf8'))
     } catch {
+      return { layout: '', notes: '' }
+    }
+  }
+  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return { layout: '', notes: '' }
+  const compact = (value) => {
+    if (value === undefined || value === null) return ''
+    if (typeof value === 'string') return value
+    try {
+      return JSON.stringify(value)
+    } catch {
       return ''
     }
   }
-  if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return ''
-  try {
-    return JSON.stringify(parsed)
-  } catch {
-    return ''
+  if (parsed.layout !== undefined || parsed.notes !== undefined) {
+    return { layout: compact(parsed.layout), notes: compact(parsed.notes) }
   }
+  return { layout: compact(parsed), notes: '' }
 }
 
 /**
@@ -355,7 +428,7 @@ function listPresets() {
 /**
  * Read one preset.
  * @param name - preset name.
- * @returns `{ text, state, layout }`, or `undefined` when missing.
+ * @returns `{ text, state, layout, notes }`, or `undefined` when missing.
  */
 function readPreset(name) {
   try {
@@ -365,6 +438,9 @@ function readPreset(name) {
       text: typeof parsed.text === 'string' ? parsed.text : '',
       state: parsed.state !== null && typeof parsed.state === 'object' ? parsed.state : undefined,
       layout: typeof parsed.layout === 'string' ? parsed.layout : '',
+      /* Notes are the panel's grey annotation bar, saved with the preset so a
+       * new Session can show them again. */
+      notes: typeof parsed.notes === 'string' ? parsed.notes : '',
     }
   } catch {
     return undefined
@@ -847,6 +923,13 @@ async function applyPresetToSession(session, name) {
   const next = structured ? restored : emptyState()
   if (!structured) next.whole = preset.text
   const storage = await writeState(session, next)
+  /* Keep the decorations beside the Session state: opening this Session in a
+   * browser without its localStorage then still gets the preset's groups. */
+  if (structured && (preset.layout !== '' || preset.notes !== '')) {
+    writeSeed(session, { layout: preset.layout, notes: preset.notes })
+  } else {
+    clearSeed(session)
+  }
   const detail = structured
     ? `${Object.keys(next.sections).length} 段改写/停用、${next.added.length} 段自定义`
     : '整份文本'
@@ -855,10 +938,13 @@ async function applyPresetToSession(session, name) {
   // groups must also drop the groups the panel invented afterwards.
   const layoutJson = preset.layout === '' ? '{}' : preset.layout
   const layoutLine = `\n# prompt-studio:layout ${Buffer.from(layoutJson, 'utf8').toString('base64')}`
+  /* Notes are optional: a preset saved before they were stored carries none, and
+   * the panel then keeps whatever notes that browser already had. */
+  const notesLine = preset.notes === '' ? '' : `\n# prompt-studio:notes ${Buffer.from(preset.notes, 'utf8').toString('base64')}`
   const layoutNote = preset.layout === '' ? '分组布局已重置为默认。' : '段落结构与分组已恢复。'
   return {
     ok: true,
-    report: `已应用预设「${name}」（${detail}，存储：${storage}）。${structured ? layoutNote : '本会话的提示词整体替换为该文本。'}${layoutLine}`,
+    report: `已应用预设「${name}」（${detail}，存储：${storage}）。${structured ? layoutNote : '本会话的提示词整体替换为该文本。'}${layoutLine}${notesLine}`,
   }
 }
 
@@ -894,11 +980,25 @@ async function runAction(ctx, agent, args) {
 
   if (action === 'clear' || action === 'clearall' || action === 'off') {
     if (session === undefined) return { ok: false, report: '当前没有可操作的会话。' }
+    clearSeed(session)
     const storage = await writeState(session, emptyState())
     return { ok: true, report: `已清除本会话的全部提示词修改（存储：${storage}）。原系统提示词恢复生效。` }
   }
 
   if (session === undefined) return { ok: false, report: '当前没有可操作的会话。' }
+
+  /* The panel cannot read the preset file: hand it the layout and notes the
+   * default preset seeded into this Session, so a new conversation opens with
+   * its groups and annotations instead of the generic fallbacks. */
+  if (action === 'seed' || action === 'bootstrap') {
+    const seed = readSeed(session)
+    if (seed === undefined) return { ok: true, report: '# prompt-studio:seed' }
+    const lines = ['# prompt-studio:seed']
+    if (seed.layout !== '') lines.push(`# prompt-studio:layout ${Buffer.from(seed.layout, 'utf8').toString('base64')}`)
+    if (seed.notes !== '') lines.push(`# prompt-studio:notes ${Buffer.from(seed.notes, 'utf8').toString('base64')}`)
+    return { ok: true, report: lines.join('\n') }
+  }
+
   const state = readState(session) ?? emptyState()
 
   if (action === 'edit') {
@@ -1089,7 +1189,7 @@ async function runAction(ctx, agent, args) {
     if (target === '') return { ok: false, report: '缺少 name：请给预设起个名字。' }
     const text = await composePrompt(ctx, agent)
     if (text.trim() === '') return { ok: false, report: '当前提示词为空，没有可保存的内容。' }
-    const layout = decodeLayout(typeof args?.layout === 'string' && args.layout !== '' ? args.layout : body)
+    const decoration = decodeDecoration(typeof args?.layout === 'string' && args.layout !== '' ? args.layout : body)
     try {
       mkdirSync(presetDir(), { recursive: true })
       const payload = {
@@ -1098,13 +1198,15 @@ async function runAction(ctx, agent, args) {
         // Segment edits are stored as edits, so loading the preset keeps the
         // per-section structure instead of flattening it into one paragraph.
         state: { sections: state.sections, added: state.added, whole: state.whole },
-        layout,
+        layout: decoration.layout,
+        notes: decoration.notes,
         savedAt: new Date().toISOString(),
       }
       writeFileSync(presetPath(target), JSON.stringify(payload), 'utf8')
       const parts = [`${state.added.length} 段自定义`]
       if (Object.keys(state.sections).length > 0) parts.push(`${Object.keys(state.sections).length} 段改写/停用`)
-      if (layout !== '') parts.push('含分组布局')
+      if (decoration.layout !== '') parts.push('含分组布局')
+      if (decoration.notes !== '') parts.push('含注释')
       return {
         ok: true,
         report: `已把当前提示词（${text.length} 字符，${parts.join('、')}）保存为预设「${target}」。`,
@@ -1127,6 +1229,7 @@ async function runAction(ctx, agent, args) {
       if (applied.ok) return { ok: true, report: `已恢复默认预设「${fallbackName}」。\n${applied.report}` }
     }
     const storage = await writeState(session, emptyState())
+    clearSeed(session)
     const layoutLine = `\n# prompt-studio:layout ${Buffer.from('{}', 'utf8').toString('base64')}`
     return { ok: true, report: `已恢复默认（没有可用的默认预设，提示词回到原始状态；存储：${storage}）。${layoutLine}` }
   }
@@ -1326,6 +1429,9 @@ function parseCommandInput(rawInput) {
     case 'restoredefaults':
     case 'resetdefault':
       return { action: 'restoredefaults' }
+    case 'seed':
+    case 'bootstrap':
+      return { action: 'seed' }
     case 'translate':
     case 'trans':
       return { action: 'translate', name: rest.trim() }

@@ -524,6 +524,39 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Pull the notes the host echoes when a preset is applied or seeded. */
+    function notesFromReport(report) {
+      for (const line of String(report ?? '').split('\n')) {
+        if (!line.startsWith('# prompt-studio:notes ')) continue
+        const parsed = decodeLayout(line.slice('# prompt-studio:notes '.length).trim())
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+        return parsed
+      }
+      return undefined
+    }
+
+    /** Marks a Session whose seeded decorations were already adopted. */
+    function seededKey(sessionId) {
+      return `dsh.prompt-studio.seeded.${sessionId ?? 'unknown'}`
+    }
+
+    /** True while a Session has no local grouping, ordering or renamed group. */
+    function layoutIsEmpty(layout) {
+      return layout.groups.length === 0
+        && layout.order.length === 0
+        && layout.containers.length === 0
+        && Object.keys(layout.assign).length === 0
+        && Object.keys(layout.titles).length === 0
+    }
+
+    /** Drop the machine-readable decoration lines from a status report. */
+    function stripDecorationLines(report) {
+      return String(report ?? '')
+        .split('\n')
+        .filter(line => !line.startsWith('# prompt-studio:layout ') && !line.startsWith('# prompt-studio:notes '))
+        .join('\n')
+    }
+
     /** Name the host uses when storing the untouched prompt. */
     const ORIGINAL_PRESET_NAME = '原始提示词'
 
@@ -677,6 +710,46 @@ window.__ModuleLoader__.load({
         started.current = true
         void act('/prompt dump')
       }, [act])
+
+      /* A new Session gets its prompt sections from the host, but the local
+       * grouping and notes live in this browser. Adopt the copy the default
+       * preset seeded before the first local edit can replace it. */
+      const seedChecked = React.useRef(false)
+      React.useEffect(() => {
+        if (seedChecked.current || sessionId === undefined) return
+        seedChecked.current = true
+        const flag = seededKey(sessionId)
+        try {
+          if (window.localStorage.getItem(flag) === '1') return
+          if (!layoutIsEmpty(readLayout(sessionId)) || Object.keys(readNotes(sessionId)).length > 0) {
+            window.localStorage.setItem(flag, '1')
+            return
+          }
+        } catch {
+          return
+        }
+        void (async () => {
+          try {
+            const outcome = await run('/prompt seed')
+            if (!outcome.ok) return
+            const report = String(outcome.text ?? '')
+            const seededLayout = layoutFromReport(report)
+            const seededNotes = notesFromReport(report)
+            if (seededLayout === undefined && seededNotes === undefined) return
+            if (seededLayout !== undefined) {
+              setLayout(seededLayout)
+              writeLayout(sessionId, seededLayout)
+            }
+            if (seededNotes !== undefined) {
+              setNotes(seededNotes)
+              writeNotes(sessionId, seededNotes)
+            }
+            window.localStorage.setItem(flag, '1')
+          } catch {
+            /* A missing seed only leaves the default grouping. */
+          }
+        })()
+      }, [run, sessionId])
 
       const setNote = (name, value) => {
         const next = { ...notes, [name]: value }
@@ -854,20 +927,25 @@ window.__ModuleLoader__.load({
       /** Ask before an action that throws content away. */
       const askConfirm = (title, message, onConfirm) => setConfirm({ title, message, onConfirm })
 
-      /** Clear every override and the local layout, after the modal confirms it. */
+      /** Clear every override, the local layout and the seeded notes. */
       const clearEverything = () => {
         askConfirm(t('confirmClearTitle'), t('confirmClearMessage'), async () => {
           setDrafts({})
           setAdding(false)
           /* The host reloads the default preset when one is configured, so the
-           * returned layout is whatever that preset carries; no default means
-           * no changes and no groups. */
+           * returned layout and notes are whatever that preset carries; no
+           * default means no changes and no groups. */
           const outcome = await run('/prompt restoredefaults')
           const report = String(outcome.text ?? '')
           const restored = layoutFromReport(report) ?? normalizeLayout(null)
           setLayout(restored)
           writeLayout(sessionId, restored)
-          setStatus(report.split('\n').filter(line => !line.startsWith('# prompt-studio:layout ')).join('\n'))
+          const restoredNotes = notesFromReport(report)
+          if (restoredNotes !== undefined) {
+            setNotes(restoredNotes)
+            writeNotes(sessionId, restoredNotes)
+          }
+          setStatus(stripDecorationLines(report))
           if (outcome.ok) await loadSections()
         })
       }
@@ -919,7 +997,9 @@ window.__ModuleLoader__.load({
 
       /** Write the preset, replacing a same-named file only after confirmation. */
       const storePreset = async name => {
-        const encoded = encodeLayout(layout)
+        /* The blob carries both halves of the panel decoration: groups/order
+         * and the grey notes, so a preset can restore them on another Session. */
+        const encoded = encodeLayout({ layout, notes })
         const outcome = await run(`/prompt savepreset ${name}${encoded === '' ? '' : ` ::${encoded}`}`)
         setStatus(String(outcome.text ?? ''))
         if (outcome.ok) {
@@ -969,7 +1049,7 @@ window.__ModuleLoader__.load({
         setDefaultAsk({ name, reason: 'applied' })
       }
 
-      /** Replace this Session's prompt with a saved one, layout included. */
+      /** Replace this Session's prompt with a saved one, decorations included. */
       const applyPreset = name => askConfirm(t('applyPresetTitle'), t('applyPresetMessage')(name), async () => {
         setPresetsOpen(false)
         const outcome = await run(`/prompt loadpreset ${name}`)
@@ -979,7 +1059,14 @@ window.__ModuleLoader__.load({
         const restored = layoutFromReport(report) ?? normalizeLayout(null)
         setLayout(restored)
         writeLayout(sessionId, restored)
-        setStatus(report.split('\n').filter(line => !line.startsWith('# prompt-studio:layout ')).join('\n'))
+        /* Notes travel with the preset only when it carries them; older presets
+         * keep whatever notes this browser already has. */
+        const restoredNotes = notesFromReport(report)
+        if (restoredNotes !== undefined) {
+          setNotes(restoredNotes)
+          writeNotes(sessionId, restoredNotes)
+        }
+        setStatus(stripDecorationLines(report))
         if (outcome.ok) {
           await loadSections()
           await askDefaultIfNeeded(name)
