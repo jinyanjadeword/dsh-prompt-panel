@@ -627,12 +627,31 @@ async function translateSection(ctx, agent, name, language, signal) {
     'Keep Markdown, code, identifiers, file paths, and line breaks exactly as they are.',
     'Do not add explanations, notes, headings, or a preamble; output only the translation.',
   ].join(' ')
+  /* Reasoning tokens share the output budget: a tight cap on a long section can
+   * be spent entirely on thinking and leave no text. Translation needs no
+   * chain-of-thought, so ask for the least effort the route advertises. */
+  let reasoningEffort
+  if (typeof llm.resolveModelInfo === 'function') {
+    try {
+      const info = await llm.resolveModelInfo(route.provider, route.model, signal)
+      const efforts = info?.reasoning?.efforts
+      if (Array.isArray(efforts) && efforts.length > 0 && typeof efforts[0]?.id === 'string') {
+        /* Shipped least-first by the adapter, so the first entry is the cheapest. */
+        reasoningEffort = efforts[0].id
+      }
+    } catch {
+      /* Capability lookup is optional: the adapter default still works. */
+    }
+  }
+  const maxTokens = Math.min(16000, Math.max(4096, Math.ceil(source.length * 1.2) + 1024))
   let translated = ''
+  let finish
   const stream = llm.stream({
     provider: route.provider,
     model: route.model,
     messages: [{ role: 'user', content: [{ type: 'text', text: `${instruction}\n\n---\n\n${source}` }] }],
-    maxTokens: Math.min(8000, Math.max(800, Math.ceil(source.length * 0.9))),
+    maxTokens,
+    ...(reasoningEffort === undefined ? {} : { reasoningEffort }),
     ...(signal === undefined ? {} : { signal }),
   })
   for await (const chunk of stream) {
@@ -640,11 +659,15 @@ async function translateSection(ctx, agent, name, language, signal) {
     if (chunk.type === 'text-delta' && typeof chunk.text === 'string') translated += chunk.text
     if (chunk.type === 'finish') {
       const reason = chunk.reason
+      finish = reason
       if (reason !== undefined && (reason.kind === 'error' || reason.kind === 'aborted')) {
         const failure = reason.failure
         throw new Error(failure?.message ?? failure?.code ?? `模型返回 ${reason.kind}`)
       }
     }
+  }
+  if (finish?.kind === 'max-tokens') {
+    throw new Error('模型输出达到上限（max tokens），译文被截断；请重试。')
   }
   const text = translated.trim()
   if (text === '') throw new Error('模型没有返回译文。')

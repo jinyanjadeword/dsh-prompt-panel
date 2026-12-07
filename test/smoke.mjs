@@ -64,6 +64,10 @@ const ctx = {
       yield { type: 'text-delta', text: '读文件请用 read。' }
       yield { type: 'finish', reason: { kind: 'stop' } }
     },
+    /** Advertise reasoning efforts least-first, as the real adapter does. */
+    async resolveModelInfo() {
+      return { reasoning: { efforts: [{ id: 'off' }, { id: 'high' }], defaultEffort: 'high' } }
+    },
   },
   on(event, listener) {
     if (event === 'system-prompt/assemble') listeners.push(listener)
@@ -294,7 +298,8 @@ assert(result.report.includes('译文(test-model)：读文件请用 read。'), '
 assert(llmCalls.length === callsBefore + 1, 'one model call per translation')
 assert(llmCalls[callsBefore].provider === 'test-provider' && llmCalls[callsBefore].model === 'test-model', 'translate reuses the session route')
 assert(llmCalls[callsBefore].messages[0].content[0].text.includes('Translate the text below into 简体中文'), 'translate asks for the target language')
-assert(llmCalls[callsBefore].maxTokens >= 800, 'translate asks for a usable token budget')
+assert(llmCalls[callsBefore].maxTokens >= 4096, 'translate asks for a budget that leaves room for reasoning')
+assert(llmCalls[callsBefore].reasoningEffort === 'off', 'translate selects the least reasoning effort')
 assert(existsSync(join(scratch, 'prompt-studio', 'translations', 'smoke-session.json')), 'the translation is cached on disk')
 
 result = await call({ action: 'translate', name: 'tool:read' })
